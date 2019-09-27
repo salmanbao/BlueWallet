@@ -86,4 +86,19 @@ export class WatchOnlyWallet extends LegacyWallet {
     if (this._hdWalletInstance) return this._hdWalletInstance.getAddressAsync();
     throw new Error('Not initialized');
   }
+
+  async getChangeAddressAsync() {
+    if (this._hdWalletInstance) return this._hdWalletInstance.getChangeAddressAsync();
+    throw new Error('Not initialized');
+  }
+
+  async createUnsignedPsbt(targets, feeRate, changeAddress, sequence) {
+    if (this._hdWalletInstance instanceof HDSegwitBech32Wallet) {
+      await this._hdWalletInstance.fetchUtxo();
+      let utxos = this._hdWalletInstance.getUtxo();
+      return this._hdWalletInstance.createUnsignedPsbt(utxos, targets, feeRate, changeAddress, sequence);
+    } else {
+      throw new Error('Not a zpub watch-only wallet, cant create PSBT');
+    }
+  }
 }

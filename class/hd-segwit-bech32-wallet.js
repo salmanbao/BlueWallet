@@ -114,10 +114,11 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
    * Get internal/external WIF by wallet index
    * @param {Boolean} internal
    * @param {Number} index
-   * @returns {*}
+   * @returns {string|false} Either string WIF or FALSE if error happened
    * @private
    */
   _getWIFByIndex(internal, index) {
+    if (!this.secret) return false;
     const mnemonic = this.secret;
     const seed = bip39.mnemonicToSeed(mnemonic);
     const root = HDNode.fromSeed(seed);
@@ -164,6 +165,30 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
 
     if (node === 1) {
       return (this.internal_addresses_cache[index] = address);
+    }
+  }
+
+  _getNodePubkeyByIndex(node, index) {
+    index = index * 1; // cast to int
+
+    if (node === 0 && !this._node0) {
+      const xpub = this.constructor._zpubToXpub(this.getXpub());
+      const hdNode = HDNode.fromBase58(xpub);
+      this._node0 = hdNode.derive(node);
+    }
+
+    if (node === 1 && !this._node1) {
+      const xpub = this.constructor._zpubToXpub(this.getXpub());
+      const hdNode = HDNode.fromBase58(xpub);
+      this._node1 = hdNode.derive(node);
+    }
+
+    if (node === 0) {
+      return this._node0.derive(index).publicKey;
+    }
+
+    if (node === 1) {
+      return this._node1.derive(index).publicKey;
     }
   }
 
@@ -650,6 +675,29 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
     return this._utxo;
   }
 
+  _getDerivationPathByAddress(address) {
+    const path = "m/84'/0'/0'";
+    for (let c = 0; c < this.next_free_address_index + this.gap_limit; c++) {
+      if (this._getExternalAddressByIndex(c) === address) return path + '/0/' + c;
+    }
+    for (let c = 0; c < this.next_free_change_address_index + this.gap_limit; c++) {
+      if (this._getInternalAddressByIndex(c) === address) return path + '/1/' + c;
+    }
+
+    return false;
+  }
+
+  _getPubkeyByAddress(address) {
+    for (let c = 0; c < this.next_free_address_index + this.gap_limit; c++) {
+      if (this._getExternalAddressByIndex(c) === address) return this._getNodePubkeyByIndex(0, c);
+    }
+    for (let c = 0; c < this.next_free_change_address_index + this.gap_limit; c++) {
+      if (this._getInternalAddressByIndex(c) === address) return this._getNodePubkeyByIndex(1, c);
+    }
+
+    return false;
+  }
+
   weOwnAddress(address) {
     for (let c = 0; c < this.next_free_address_index + this.gap_limit; c++) {
       if (this._getExternalAddressByIndex(c) === address) return true;
@@ -734,6 +782,94 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
     }
 
     const tx = psbt.finalizeAllInputs().extractTransaction();
+    return { tx, inputs, outputs, fee };
+  }
+
+  createUnsignedPsbt(utxos, targets, feeRate, changeAddress, sequence) {
+    if (!changeAddress) throw new Error('No change address provided');
+    sequence = sequence || HDSegwitBech32Wallet.defaultRBFSequence;
+
+    let algo = coinSelectAccumulative;
+    if (targets.length === 1 && targets[0] && !targets[0].value) {
+      // we want to send MAX
+      algo = coinSelectSplit;
+    }
+
+    let { inputs, outputs, fee } = algo(utxos, targets, feeRate);
+
+    // .inputs and .outputs will be undefined if no solution was found
+    if (!inputs || !outputs) {
+      throw new Error('Not enough balance. Try sending smaller amount');
+    }
+
+    let psbt = new bitcoin.Psbt();
+
+    let c = 0;
+    let values = {};
+
+    inputs.forEach(input => {
+      let pubkey = this._getPubkeyByAddress(input.address);
+      let masterFingerprint = Buffer.from([0x00, 0x00, 0x00, 0x00]);
+      // this is not correct fingerprint, as we dont know the fingerprint - we got zpub with 84/0, and fingerpting
+      // should be from root. basically, fingerprint should be provided from outside  by user when importing zpub
+      let path = this._getDerivationPathByAddress(input.address);
+      values[c] = input.value;
+      c++;
+      const p2wpkh = bitcoin.payments.p2wpkh({ pubkey: pubkey });
+
+      psbt.addInput({
+        hash: input.txId,
+        index: input.vout,
+        sequence,
+        bip32Derivation: [
+          {
+            masterFingerprint,
+            path,
+            pubkey,
+          },
+        ],
+
+        witnessUtxo: {
+          script: p2wpkh.output,
+          value: input.value,
+        },
+      });
+    });
+
+    outputs.forEach(output => {
+      // if output has no address - this is change output
+      let change = false;
+      if (!output.address) {
+        output.address = changeAddress;
+        change = true;
+      }
+
+      let path = this._getDerivationPathByAddress(output.address);
+      let pubkey = this._getPubkeyByAddress(output.address);
+      let masterFingerprint = Buffer.from([0x00, 0x00, 0x00, 0x00]);
+      // this is not correct fingerprint, as we dont know the fingerprint - we got zpub with 84/0, and fingerpting
+      // should be from root. basically, fingerprint should be provided from outside  by user when importing zpub
+
+      let outputData = {
+        address: output.address,
+        value: output.value,
+      };
+
+      if (change)
+        outputData['bip32Derivation'] = [
+          {
+            masterFingerprint,
+            path,
+            pubkey,
+          },
+        ];
+
+      psbt.addOutput(outputData);
+    });
+
+    // psbt.finalizeAllInputs().toBase64()
+
+    const tx = psbt; // .extractTransaction();
     return { tx, inputs, outputs, fee };
   }
 
