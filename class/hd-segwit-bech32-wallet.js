@@ -722,9 +722,10 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
    * @param feeRate {Number} satoshi per byte
    * @param changeAddress {String} Excessive coins will go back to that address
    * @param sequence {Number} Used in RBF
-   * @returns {{outputs: Array, tx: Transaction, inputs: Array, fee: Number}}
+   * @param skipSigning {boolean} Whether we should skip signing, use returned `psbt` in that case
+   * @returns {{outputs: Array, tx: Transaction, inputs: Array, fee: Number, psbt: Psbt}}
    */
-  createTransaction(utxos, targets, feeRate, changeAddress, sequence) {
+  createTransaction(utxos, targets, feeRate, changeAddress, sequence, skipSigning = false) {
     if (!changeAddress) throw new Error('No change address provided');
     sequence = sequence || HDSegwitBech32Wallet.defaultRBFSequence;
 
@@ -748,75 +749,24 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
     let values = {};
 
     inputs.forEach(input => {
-      const keyPair = bitcoin.ECPair.fromWIF(this._getWifForAddress(input.address));
-      keypairs[c] = keyPair;
+      let keyPair;
+      if (!skipSigning) {
+        // skiping signing related stuff
+        keyPair = bitcoin.ECPair.fromWIF(this._getWifForAddress(input.address));
+        keypairs[c] = keyPair;
+      }
       values[c] = input.value;
       c++;
-      if (!input.address || !this._getWifForAddress(input.address)) throw new Error('Internal error: no address or WIF to sign input');
-      const p2wpkh = bitcoin.payments.p2wpkh({ pubkey: keyPair.publicKey });
-      psbt.addInput({
-        hash: input.txId,
-        index: input.vout,
-        sequence,
-        witnessUtxo: {
-          script: p2wpkh.output,
-          value: input.value,
-        },
-      });
-    });
-
-    outputs.forEach(output => {
-      // if output has no address - this is change output
-      if (!output.address) {
-        output.address = changeAddress;
+      if (!skipSigning) {
+        // skiping signing related stuff
+        if (!input.address || !this._getWifForAddress(input.address)) throw new Error('Internal error: no address or WIF to sign input');
       }
-
-      psbt.addOutput({
-        address: output.address,
-        value: output.value,
-      });
-    });
-
-    for (let cc = 0; cc < c; cc++) {
-      psbt.signInput(cc, keypairs[cc]);
-    }
-
-    const tx = psbt.finalizeAllInputs().extractTransaction();
-    return { tx, inputs, outputs, fee };
-  }
-
-  createUnsignedPsbt(utxos, targets, feeRate, changeAddress, sequence) {
-    if (!changeAddress) throw new Error('No change address provided');
-    sequence = sequence || HDSegwitBech32Wallet.defaultRBFSequence;
-
-    let algo = coinSelectAccumulative;
-    if (targets.length === 1 && targets[0] && !targets[0].value) {
-      // we want to send MAX
-      algo = coinSelectSplit;
-    }
-
-    let { inputs, outputs, fee } = algo(utxos, targets, feeRate);
-
-    // .inputs and .outputs will be undefined if no solution was found
-    if (!inputs || !outputs) {
-      throw new Error('Not enough balance. Try sending smaller amount');
-    }
-
-    let psbt = new bitcoin.Psbt();
-
-    let c = 0;
-    let values = {};
-
-    inputs.forEach(input => {
       let pubkey = this._getPubkeyByAddress(input.address);
       let masterFingerprint = Buffer.from([0x00, 0x00, 0x00, 0x00]);
-      // this is not correct fingerprint, as we dont know the fingerprint - we got zpub with 84/0, and fingerpting
+      // this is not correct fingerprint, as we dont know real fingerprint - we got zpub with 84/0, but fingerpting
       // should be from root. basically, fingerprint should be provided from outside  by user when importing zpub
       let path = this._getDerivationPathByAddress(input.address);
-      values[c] = input.value;
-      c++;
-      const p2wpkh = bitcoin.payments.p2wpkh({ pubkey: pubkey });
-
+      const p2wpkh = bitcoin.payments.p2wpkh({ pubkey });
       psbt.addInput({
         hash: input.txId,
         index: input.vout,
@@ -828,7 +778,6 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
             pubkey,
           },
         ],
-
         witnessUtxo: {
           script: p2wpkh.output,
           value: input.value,
@@ -840,14 +789,14 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
       // if output has no address - this is change output
       let change = false;
       if (!output.address) {
-        output.address = changeAddress;
         change = true;
+        output.address = changeAddress;
       }
 
       let path = this._getDerivationPathByAddress(output.address);
       let pubkey = this._getPubkeyByAddress(output.address);
       let masterFingerprint = Buffer.from([0x00, 0x00, 0x00, 0x00]);
-      // this is not correct fingerprint, as we dont know the fingerprint - we got zpub with 84/0, and fingerpting
+      // this is not correct fingerprint, as we dont know realfingerprint - we got zpub with 84/0, but fingerpting
       // should be from root. basically, fingerprint should be provided from outside  by user when importing zpub
 
       let outputData = {
@@ -855,7 +804,7 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
         value: output.value,
       };
 
-      if (change)
+      if (change) {
         outputData['bip32Derivation'] = [
           {
             masterFingerprint,
@@ -863,14 +812,38 @@ export class HDSegwitBech32Wallet extends AbstractHDWallet {
             pubkey,
           },
         ];
+      }
 
       psbt.addOutput(outputData);
     });
 
-    // psbt.finalizeAllInputs().toBase64()
+    if (!skipSigning) {
+      // skiping signing related stuff
+      for (let cc = 0; cc < c; cc++) {
+        psbt.signInput(cc, keypairs[cc]);
+      }
+    }
 
-    const tx = psbt; // .extractTransaction();
-    return { tx, inputs, outputs, fee };
+    let tx;
+    if (!skipSigning) {
+      tx = psbt.finalizeAllInputs().extractTransaction();
+    }
+    return { tx, inputs, outputs, fee, psbt };
+  }
+
+  /**
+   * Combines 2 PSBTs into final transaction from which you can
+   * get HEX and broadcast
+   *
+   * @param base64one {string}
+   * @param base64two {string}
+   * @returns {Transaction}
+   */
+  combinePsbt(base64one, base64two) {
+    const final1 = bitcoin.Psbt.fromBase64(base64one);
+    const final2 = bitcoin.Psbt.fromBase64(base64two);
+    final1.combine(final2);
+    return final1.finalizeAllInputs().extractTransaction();
   }
 
   /**

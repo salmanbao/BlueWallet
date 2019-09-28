@@ -18,7 +18,7 @@ beforeAll(async () => {
 });
 
 describe('Bech32 Segwit HD (BIP84)', () => {
-  it.only('can create', async function() {
+  it('can create', async function() {
     jasmine.DEFAULT_TIMEOUT_INTERVAL = 30 * 1000;
     let mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
     let hd = new HDSegwitBech32Wallet();

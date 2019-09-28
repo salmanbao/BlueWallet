@@ -92,13 +92,31 @@ export class WatchOnlyWallet extends LegacyWallet {
     throw new Error('Not initialized');
   }
 
-  async createUnsignedPsbt(targets, feeRate, changeAddress, sequence) {
+  async fetchUtxo() {
+    if (this._hdWalletInstance) return this._hdWalletInstance.fetchUtxo();
+    throw new Error('Not initialized');
+  }
+
+  getUtxo() {
+    if (this._hdWalletInstance) return this._hdWalletInstance.getUtxo();
+    throw new Error('Not initialized');
+  }
+
+  combinePsbt(base64one, base64two) {
+    if (this._hdWalletInstance) return this._hdWalletInstance.combinePsbt(base64one, base64two);
+    throw new Error('Not initialized');
+  }
+
+  /**
+   * signature of this method is the same ad BIP84 createTransaction, BUT this method should be used to create
+   * unsinged PSBT to be used with HW wallet (or other external signer)
+   * @see HDSegwitBech32Wallet.createTransaction
+   */
+  async createTransaction(utxos, targets, feeRate, changeAddress, sequence) {
     if (this._hdWalletInstance instanceof HDSegwitBech32Wallet) {
-      await this._hdWalletInstance.fetchUtxo();
-      let utxos = this._hdWalletInstance.getUtxo();
-      return this._hdWalletInstance.createUnsignedPsbt(utxos, targets, feeRate, changeAddress, sequence);
+      return this._hdWalletInstance.createTransaction(utxos, targets, feeRate, changeAddress, sequence, true);
     } else {
-      throw new Error('Not a zpub watch-only wallet, cant create PSBT');
+      throw new Error('Not a zpub watch-only wallet, cant create PSBT (or just not initialized)');
     }
   }
 }
