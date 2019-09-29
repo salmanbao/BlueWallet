@@ -1,6 +1,16 @@
 /* global alert */
 import React, { Component } from 'react';
-import { ActivityIndicator, View, Text, TextInput, Alert, TouchableOpacity, Keyboard, TouchableWithoutFeedback } from 'react-native';
+import {
+  ActivityIndicator,
+  View,
+  Text,
+  TextInput,
+  Alert,
+  TouchableOpacity,
+  Keyboard,
+  TouchableWithoutFeedback,
+  Switch,
+} from 'react-native';
 import { BlueButton, SafeBlueArea, BlueCard, BlueSpacing20, BlueNavigationStyle, BlueText } from '../../BlueComponents';
 import PropTypes from 'prop-types';
 import { LightningCustodianWallet } from '../../class/lightning-custodian-wallet';
@@ -8,7 +18,7 @@ import { HDLegacyBreadwalletWallet } from '../../class/hd-legacy-breadwallet-wal
 import { HDLegacyP2PKHWallet } from '../../class/hd-legacy-p2pkh-wallet';
 import { HDSegwitP2SHWallet } from '../../class/hd-segwit-p2sh-wallet';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
-import { HDSegwitBech32Wallet } from '../../class';
+import { HDSegwitBech32Wallet, WatchOnlyWallet } from '../../class';
 let EV = require('../../events');
 let prompt = require('../../prompt');
 /** @type {AppStorage} */
@@ -52,6 +62,7 @@ export default class WalletDetails extends Component {
   componentDidMount() {
     this.setState({
       isLoading: false,
+      useWithHardwareWallet: !!this.state.wallet.use_with_hardware_wallet,
     });
     this.props.navigation.setParams({ isLoading: false, saveAction: () => this.setLabel() });
   }
@@ -90,6 +101,11 @@ export default class WalletDetails extends Component {
         alert("The provided balance amount does not match this wallet's balance. Please, try again");
       });
     }
+  }
+
+  async onUseWithHardwareWalletSwitch(value) {
+    this.state.wallet.use_with_hardware_wallet = !!value;
+    this.setState({ useWithHardwareWallet: !!value });
   }
 
   render() {
@@ -158,6 +174,17 @@ export default class WalletDetails extends Component {
               )}
               <View>
                 <BlueSpacing20 />
+
+                {this.state.wallet.type === WatchOnlyWallet.type && this.state.wallet.getSecret().startsWith('zpub') && (
+                  <React.Fragment>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <BlueText>{'Use with hardware wallet'}</BlueText>
+                      <Switch value={this.state.useWithHardwareWallet} onValueChange={value => this.onUseWithHardwareWalletSwitch(value)} />
+                    </View>
+                    <BlueSpacing20 />
+                  </React.Fragment>
+                )}
+
                 <BlueButton
                   onPress={() =>
                     this.props.navigation.navigate('WalletExport', {
